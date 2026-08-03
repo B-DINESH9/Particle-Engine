@@ -1,0 +1,620 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Particle Word Voice</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { background: #05050f; overflow: hidden; height: 100vh; width: 100vw; }
+        #pw-canvas { position: fixed; inset: 0; width: 100%; height: 100%; cursor: crosshair; }
+
+        #pw-ui {
+            position: fixed;
+            bottom: 32px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 10px;
+            z-index: 10;
+        }
+
+        #pw-input-zone {
+            display: flex;
+            gap: 8px;
+            align-items: center;
+        }
+
+        #pw-input {
+            background: rgba(255, 255, 255, 0.07);
+            border: 0.5px solid rgba(255, 255, 255, 0.2);
+            color: #fff;
+            padding: 9px 16px;
+            border-radius: 50px;
+            font-size: 14px;
+            outline: none;
+            width: 170px;
+            font-family: system-ui, sans-serif;
+            transition: all 0.2s;
+        }
+
+        #pw-input::placeholder { color: rgba(255, 255, 255, 0.3); }
+        #pw-input:focus { border-color: rgba(255, 255, 255, 0.4); width: 220px; }
+
+        .pw-btn {
+            background: rgba(255, 255, 255, 0.08);
+            border: 0.5px solid rgba(255, 255, 255, 0.2);
+            color: #fff;
+            padding: 9px 16px;
+            border-radius: 50px;
+            font-size: 13px;
+            cursor: pointer;
+            font-family: system-ui, sans-serif;
+            transition: all 0.2s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            user-select: none;
+        }
+
+        .pw-btn:hover { background: rgba(255, 255, 255, 0.18); }
+        .pw-btn.active {
+            background: rgba(100, 200, 255, 0.3);
+            border-color: rgba(100, 200, 255, 0.7);
+            box-shadow: 0 0 15px rgba(100, 200, 255, 0.2);
+        }
+
+        #pw-status {
+            color: rgba(255, 255, 255, 0.45);
+            font-size: 13px;
+            font-family: system-ui, sans-serif;
+            text-align: center;
+            white-space: nowrap;
+        }
+
+        #pw-tip {
+            color: rgba(255, 255, 255, 0.2);
+            font-size: 11px;
+            font-family: system-ui, sans-serif;
+            opacity: 0;
+            transition: opacity 0.5s;
+        }
+
+        #pw-hint {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            color: rgba(255, 255, 255, 0.15);
+            font-size: 11px;
+            font-family: system-ui, sans-serif;
+        }
+
+        #pw-transcript {
+            margin-bottom: 12px;
+            color: rgba(255, 255, 255, 0.85);
+            font-family: inherit;
+            font-size: 18px;
+            font-weight: 500;
+            text-align: center;
+            max-width: 400px;
+            text-shadow: 0 0 10px rgba(0,0,0,0.5);
+            min-height: 1.5em;
+            line-height: 1.4;
+        }
+    </style>
+</head>
+
+<body>
+
+    <canvas id="pw-canvas"></canvas>
+
+    <div id="pw-ui">
+        <div id="pw-transcript"></div>
+        <div id="pw-input-zone">
+            <input id="pw-input" type="text" placeholder="type a phrase here..." maxlength="100" />
+            <label class="pw-btn" for="pw-file-input" title="Upload an Image">🖼️</label>
+            <input id="pw-file-input" type="file" accept="image/*" style="display:none;" />
+            <button id="pw-mic-btn" class="pw-btn" title="Toggle Audio Reactivity">🎤 Audio</button>
+        </div>
+        <div id="pw-status">interactive sphere ready</div>
+        <div id="pw-tip">move cursor to repel &bull; drag to paint &bull; double-click to reset</div>
+    </div>
+
+    <div id="pw-hint">
+        <span>double-click to reset</span>
+    </div>
+
+    <script>
+        (function () {
+
+            /* ─── Canvas setup ─────────────────────────────────────────────── */
+            const canvas = document.getElementById('pw-canvas');
+            const ctx = canvas.getContext('2d');
+            const statusEl = document.getElementById('pw-status');
+            const tipEl = document.getElementById('pw-tip');
+            const pwInput = document.getElementById('pw-input');
+            const transcriptEl = document.getElementById('pw-transcript');
+            
+            const fileInput = document.getElementById('pw-file-input');
+            const micBtn = document.getElementById('pw-mic-btn');
+
+            let W, H, CX, CY, dpr;
+
+            function resize() {
+                dpr = window.devicePixelRatio || 1;
+                W = window.innerWidth;
+                H = window.innerHeight;
+                CX = W / 2;
+                CY = H / 2;
+                canvas.width = W * dpr;
+                canvas.height = H * dpr;
+                canvas.style.width = W + 'px';
+                canvas.style.height = H + 'px';
+                ctx.scale(dpr, dpr);
+                if (appState === 0) initSphereTargets();
+            }
+
+            /* ─── Global State & Audio Variables ───────────────────────────── */
+            let isMouseDown = false;
+            let micOn = false;
+            let currentVolume = 0;
+            let audioCtx, analyser, dataArray;
+
+            /* ─── Particle data ────────────────────────────────────────────── */
+            const N = 12000; // Increased massively so images have high resolution!
+            const px = new Float32Array(N);
+            const py = new Float32Array(N);
+            const pz = new Float32Array(N);
+            const vx = new Float32Array(N);
+            const vy = new Float32Array(N);
+            const vz = new Float32Array(N);
+            const tx = new Float32Array(N);
+            const ty = new Float32Array(N);
+            const tz = new Float32Array(N);
+            const ox = new Float32Array(N);
+            const oy = new Float32Array(N);
+            const oz = new Float32Array(N);
+            const hue = new Float32Array(N);
+            const phase = new Float32Array(N);
+
+            // Additional data to store actual image colors
+            const imgR = new Float32Array(N);
+            const imgG = new Float32Array(N);
+            const imgB = new Float32Array(N);
+            let isImageMode = false;
+
+            let appState = 0; // 0 = sphere, 1 = forming text/img, 2 = text/img ready
+            let mouseX = -9999;
+            let mouseY = -9999;
+            let t = 0;
+
+            const REPEL_RADIUS = 120;
+            const REPEL_FORCE = 8;
+            const PHI = Math.PI * (1 + Math.sqrt(5));
+
+            let rotX = 0, rotY = 0;
+            const FOV = 550;
+            const CAMERA_Z = 600;
+
+            /* ─── Audio Setup ──────────────────────────────────────────────── */
+            async function toggleMic() {
+                if (micOn) {
+                    micOn = false;
+                    micBtn.classList.remove('active');
+                    currentVolume = 0;
+                    return;
+                }
+                try {
+                    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                    if (!audioCtx) {
+                        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                        analyser = audioCtx.createAnalyser();
+                        analyser.fftSize = 256;
+                        dataArray = new Uint8Array(analyser.frequencyBinCount);
+                        const source = audioCtx.createMediaStreamSource(stream);
+                        source.connect(analyser);
+                    } else if (audioCtx.state === 'suspended') {
+                        audioCtx.resume();
+                    }
+                    micOn = true;
+                    micBtn.classList.add('active');
+                } catch(e) {
+                    alert("Microphone access denied or unavailable.");
+                }
+            }
+            micBtn.addEventListener('click', toggleMic);
+
+            /* ─── Initialize targets ───────────────────────────────────────── */
+            function initSphereTargets() {
+                const baseDim = Math.min(W, H);
+                const R = baseDim > 1200 ? baseDim * 0.28 : baseDim * 0.42; 
+                for (let i = 0; i < N; i++) {
+                    const polar = Math.acos(1 - 2 * (i + 0.5) / N);
+                    const azim = PHI * i;
+                    ox[i] = Math.sin(polar) * Math.cos(azim) * R;
+                    oy[i] = Math.sin(polar) * Math.sin(azim) * R;
+                    oz[i] = Math.cos(polar) * R;
+                    tx[i] = ox[i];
+                    ty[i] = oy[i];
+                    tz[i] = oz[i];
+                }
+            }
+
+            function initParticles() {
+                for (let i = 0; i < N; i++) {
+                    px[i] = (Math.random() - 0.5) * W * 2;
+                    py[i] = (Math.random() - 0.5) * H * 2;
+                    pz[i] = (Math.random() - 0.5) * 1000;
+                    vx[i] = vy[i] = vz[i] = 0;
+                    hue[i] = (i / N) * 320 + 170;
+                    phase[i] = Math.random() * Math.PI * 2;
+                }
+            }
+
+            /* ─── Text & Image Parsing ─────────────────────────────────────── */
+            function sampleTextPositions(phrase) {
+                const cW = Math.floor(W);
+                const cH = Math.floor(H);
+                const off = document.createElement('canvas');
+                off.width = cW; off.height = cH;
+                const c2 = off.getContext('2d', { willReadFrequently: true });
+
+                const words = phrase.split(' ');
+                const lines = [];
+                let currentLine = '';
+                const maxChars = phrase.length > 25 ? 12 : 20;
+
+                words.forEach(word => {
+                    if ((currentLine + word).length > maxChars) {
+                        lines.push(currentLine.trim());
+                        currentLine = word + ' ';
+                    } else {
+                        currentLine += word + ' ';
+                    }
+                });
+                lines.push(currentLine.trim());
+
+                let fs = Math.min(cW * 0.72 / (maxChars * 0.5), cH * 0.50 / lines.length, 180);
+                if (phrase.length > 30) fs *= 0.8;
+
+                c2.fillStyle = '#fff';
+                c2.font = `900 ${fs}px Arial Black, Arial, sans-serif`;
+                c2.textAlign = 'center';
+                c2.textBaseline = 'middle';
+
+                const lineHeight = fs * 1.1;
+                const startY = (cH / 2) - ((lines.length - 1) * lineHeight / 2);
+
+                lines.forEach((line, i) => {
+                    c2.fillText(line, cW / 2, startY + (i * lineHeight));
+                });
+
+                return extractPixels(c2, cW, cH, false, 2);
+            }
+
+            function sampleImagePositions(img) {
+                const cW = Math.floor(W);
+                const cH = Math.floor(H);
+                const off = document.createElement('canvas');
+                off.width = cW; off.height = cH;
+                const c2 = off.getContext('2d', { willReadFrequently: true });
+                
+                // Increased scale from 0.45 to 0.7 so images appear much larger!
+                const scale = Math.min((cW * 0.7) / img.width, (cH * 0.7) / img.height);
+                const dw = img.width * scale;
+                const dh = img.height * scale;
+                const dx = (cW - dw) / 2;
+                const dy = (cH - dh) / 2;
+                
+                c2.drawImage(img, dx, dy, dw, dh);
+                
+                // Calculate ideal step size to cover the image area perfectly with N points
+                const area = dw * dh;
+                const idealStep = Math.max(1, Math.floor(Math.sqrt(area / (N * 0.8))));
+
+                return extractPixels(c2, cW, cH, true, idealStep);
+            }
+
+            function extractPixels(c2, cW, cH, isImg, step) {
+                const data = c2.getImageData(0, 0, cW, cH).data;
+                let validPixels = [];
+
+                for (let y = 0; y < cH; y += step) {
+                    for (let x = 0; x < cW; x += step) {
+                        const idx = (y * cW + x) * 4;
+                        let r = data[idx];
+                        let g = data[idx+1];
+                        let b = data[idx+2];
+                        const a = data[idx+3];
+
+                        if (a > 120) {
+                            // Automatically filter out solid white backgrounds commonly found in JPEGs
+                            if (isImg && r > 240 && g > 240 && b > 240) continue;
+
+                            validPixels.push({
+                                x: x - cW / 2 + (Math.random() - 0.5) * 0.8,
+                                y: y - cH / 2 + (Math.random() - 0.5) * 0.8,
+                                r: r, g: g, b: b
+                            });
+                        }
+                    }
+                }
+
+                // Fallback: If image was almost entirely white (so we accidentally filtered it all out), try again without the filter!
+                if (isImg && validPixels.length < 100) {
+                    validPixels = [];
+                    for (let y = 0; y < cH; y += step) {
+                        for (let x = 0; x < cW; x += step) {
+                            const idx = (y * cW + x) * 4;
+                            const r = data[idx], g = data[idx+1], b = data[idx+2], a = data[idx+3];
+                            if (a > 120) {
+                                validPixels.push({
+                                    x: x - cW / 2 + (Math.random() - 0.5) * 0.8,
+                                    y: y - cH / 2 + (Math.random() - 0.5) * 0.8,
+                                    r: r, g: g, b: b
+                                });
+                            }
+                        }
+                    }
+                }
+
+                // Fisher-Yates Shuffle
+                for (let i = validPixels.length - 1; i > 0; i--) {
+                    const j = Math.floor(Math.random() * (i + 1));
+                    const tmp = validPixels[i];
+                    validPixels[i] = validPixels[j];
+                    validPixels[j] = tmp;
+                }
+                return validPixels;
+            }
+
+            let formTimeout;
+            function formShape(pts, labelText, isImg) {
+                if (!pts || pts.length === 0) return;
+                appState = 1;
+                isImageMode = isImg;
+                tipEl.style.opacity = '0';
+                statusEl.textContent = labelText;
+
+                const pCount = pts.length;
+                for (let i = 0; i < N; i++) {
+                    const pt = pts[i % pCount];
+                    tx[i] = pt.x;
+                    ty[i] = pt.y;
+                    tz[i] = 0; 
+                    
+                    if (isImg) {
+                        imgR[i] = pt.r;
+                        imgG[i] = pt.g;
+                        imgB[i] = pt.b;
+                    }
+                }
+
+                rotY = 0; 
+                t = 0; 
+                clearTimeout(formTimeout);
+                formTimeout = setTimeout(() => {
+                    appState = 2;
+                    statusEl.textContent = 'move cursor to repel • drag to paint';
+                    tipEl.style.opacity = '1';
+                }, 2000);
+            }
+
+            /* ─── Physics update ────────────────────────────────────────────── */
+            function update() {
+                // Audio Volume Processing
+                if (micOn && analyser) {
+                    analyser.getByteFrequencyData(dataArray);
+                    let sum = 0;
+                    for (let i = 0; i < dataArray.length; i++) {
+                        sum += dataArray[i];
+                    }
+                    currentVolume = sum / dataArray.length; // avg volume 0-255
+                } else {
+                    currentVolume = Math.max(0, currentVolume - 5); // decay smoothly if off
+                }
+
+                // Volume influences time speed
+                t += 0.005 + (currentVolume * 0.0001); 
+                if (appState === 0) rotY += 0.006 + (currentVolume * 0.0001); 
+                
+                const jitter = appState === 0 ? 1.8 + (currentVolume * 0.05) : 0; 
+
+                for (let i = 0; i < N; i++) {
+                    let curTx = tx[i], curTy = ty[i], curTz = tz[i];
+                    const cosY = Math.cos(rotY), sinY = Math.sin(rotY);
+
+                    let targetX = curTx * cosY - curTz * sinY;
+                    let targetY = curTy;
+                    let targetZ = curTx * sinY + curTz * cosY;
+
+                    if (appState === 0) {
+                        targetX += Math.sin(t * 8 + phase[i]) * jitter;
+                        targetY += Math.cos(t * 9 + phase[i]) * jitter;
+                        targetZ += Math.sin(t * 7 + phase[i] * 2) * jitter;
+                    }
+
+                    // Audio displacement (speaker bump effect on text)
+                    if (appState >= 1 && currentVolume > 30) {
+                        const pump = (currentVolume - 30) * 0.2;
+                        targetX += Math.sin(phase[i] + t * 20) * pump;
+                        targetY += Math.cos(phase[i] + t * 20) * pump;
+                        targetZ += Math.sin(phase[i] + t * 20) * pump;
+                    }
+
+                    // Standard Spring physics
+                    const sp = appState === 0 ? 0.02 : 0.025; 
+                    vx[i] += (targetX - px[i]) * sp;
+                    vy[i] += (targetY - py[i]) * sp;
+                    vz[i] += (targetZ - pz[i]) * sp;
+
+                    // Mouse Interaction (Repel or Paint)
+                    if (appState >= 1 && mouseX > -9999) {
+                        const scale = FOV / (FOV + pz[i] + CAMERA_Z);
+                        const sx = px[i] * scale + CX;
+                        const sy = py[i] * scale + CY;
+
+                        const rdx = sx - mouseX;
+                        const rdy = sy - mouseY;
+                        const d2 = rdx * rdx + rdy * rdy;
+                        
+                        if (isMouseDown) {
+                            // Painting / Magnetic Grab
+                            if (d2 < REPEL_RADIUS * REPEL_RADIUS * 1.5) {
+                                vx[i] -= rdx * 0.08;
+                                vy[i] -= rdy * 0.08;
+                            }
+                        } else {
+                            // Gentle Repel
+                            if (d2 < REPEL_RADIUS * REPEL_RADIUS && d2 > 1) {
+                                const d = Math.sqrt(d2);
+                                const mag = REPEL_FORCE * (1 - d / REPEL_RADIUS) * 5;
+                                vx[i] += (rdx / d) * mag;
+                                vy[i] += (rdy / d) * mag;
+                            }
+                        }
+                    }
+
+                    vx[i] *= 0.82; 
+                    vy[i] *= 0.82;
+                    vz[i] *= 0.82;
+
+                    px[i] += vx[i];
+                    py[i] += vy[i];
+                    pz[i] += vz[i];
+                }
+            }
+
+            /* ─── Render ────────────────────────────────────────────────────── */
+            function draw() {
+                ctx.fillStyle = 'rgba(5,5,15,0.22)';
+                ctx.fillRect(0, 0, W, H);
+
+                for (let i = 0; i < N; i++) {
+                    const zPos = pz[i] + CAMERA_Z;
+                    if (zPos < 10) continue;
+
+                    const scale = FOV / zPos;
+                    const sx = px[i] * scale + CX;
+                    const sy = py[i] * scale + CY;
+
+                    const spd = Math.sqrt(vx[i] * vx[i] + vy[i] * vy[i] + vz[i] * vz[i]);
+                    let a = Math.min(1, (0.18 + spd * 0.1) * (scale * 0.65));
+                    let size = (0.4 + spd * 0.12) * scale;
+
+                    if (appState >= 1) {
+                        a = Math.min(1, a * 2.0 + 0.85); 
+                        
+                        if (isImageMode) {
+                            // Larger particles for images so they overlap and form a solid picture
+                            size = Math.max(size, 3.5 * scale) + (currentVolume * 0.03); 
+                        } else {
+                            size = Math.max(size, 1.5 * scale) + (currentVolume * 0.03); 
+                        }
+                        
+                        ctx.beginPath();
+                        ctx.arc(sx, sy, size, 0, 6.2832);
+
+                        if (isImageMode) {
+                            ctx.fillStyle = `rgba(${imgR[i]}, ${imgG[i]}, ${imgB[i]}, ${a})`;
+                        } else {
+                            // RGB Chroma wave for text
+                            let h = (px[i] * 0.2 - t * (120 + currentVolume)) % 360;
+                            if (h < 0) h += 360;
+                            let s = 100;
+                            let l = 60; 
+                            ctx.fillStyle = `hsla(${h}, ${s}%, ${l}%, ${a})`;
+                        }
+                    } else {
+                        // Sphere colors
+                        let h = (hue[i] + t * (25 + currentVolume * 0.5)) % 360;
+                        let s = 80;
+                        let l = 70;
+                        size += (currentVolume * 0.02);
+                        ctx.beginPath();
+                        ctx.arc(sx, sy, size, 0, 6.2832);
+                        ctx.fillStyle = `hsla(${h}, ${s}%, ${l}%, ${a})`;
+                    }
+                    ctx.fill();
+                }
+
+                if (appState >= 1 && mouseX > -9999 && !isMouseDown) {
+                    const r = REPEL_RADIUS;
+                    const grd = ctx.createRadialGradient(mouseX, mouseY, 0, mouseX, mouseY, r);
+                    grd.addColorStop(0, 'rgba(255,255,255,0.05)');
+                    grd.addColorStop(1, 'rgba(255,255,255,0)');
+                    ctx.beginPath();
+                    ctx.arc(mouseX, mouseY, r, 0, 6.2832);
+                    ctx.fillStyle = grd;
+                    ctx.fill();
+                }
+            }
+
+            /* ─── Main loop ─────────────────────────────────────────────────── */
+            function loop() {
+                update();
+                draw();
+                requestAnimationFrame(loop);
+            }
+
+            /* ─── Event Listeners ────────────────────────────────────────────── */
+            canvas.addEventListener('mousemove', e => { mouseX = e.clientX; mouseY = e.clientY; });
+            canvas.addEventListener('mouseleave', () => { mouseX = -9999; mouseY = -9999; isMouseDown = false; });
+            canvas.addEventListener('mousedown', () => { isMouseDown = true; });
+            canvas.addEventListener('mouseup', () => { isMouseDown = false; });
+            
+            canvas.addEventListener('dblclick', () => {
+                appState = 0;
+                isImageMode = false;
+                initSphereTargets();
+                statusEl.textContent = 'interactive sphere ready';
+                tipEl.style.opacity = '0';
+                pwInput.value = '';
+                transcriptEl.textContent = '';
+                fileInput.value = '';
+            });
+
+            pwInput.addEventListener('input', () => {
+                const s = pwInput.value.trim();
+                if (s) { 
+                    transcriptEl.textContent = s;
+                    const pts = sampleTextPositions(s);
+                    formShape(pts, 'sentence active', false); 
+                } else {
+                    transcriptEl.textContent = '';
+                    appState = 0;
+                    isImageMode = false;
+                    initSphereTargets();
+                }
+            });
+
+            fileInput.addEventListener('change', (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = (event) => {
+                    const img = new Image();
+                    img.onload = () => {
+                        pwInput.value = ''; 
+                        transcriptEl.textContent = '';
+                        const pts = sampleImagePositions(img);
+                        formShape(pts, 'image active', true);
+                    };
+                    img.src = event.target.result;
+                };
+                reader.readAsDataURL(file);
+            });
+
+            /* ─── Boot ──────────────────────────────────────────────────────── */
+            resize();
+            initParticles();
+            loop();
+            window.addEventListener('resize', () => { ctx.resetTransform(); resize(); });
+
+        })();
+    </script>
+</body>
+</html>
